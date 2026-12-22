@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "bayesian-control-tower"
 version = "0.1.0"
-description = "Bayesian control layer A2A server for multi-agent systems"
+description = "Learn how far to trust each agent and check, then decide: act, check, escalate or stop"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -15,6 +15,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+audit = [
+    "matplotlib>=3.9",
+    "pyyaml>=6.0",
+]
 server = [
     # A2A Protocol server SDK — http-server extra adds starlette + sse-starlette
     "a2a-sdk[http-server]>=1.1.0",
@@ -35,15 +39,17 @@ server = [
 ]
 
 [project.scripts]
+bct = "bayesian_control_tower.cli:main"
 serve = "bayesian_control_tower.server:main"
 
 [dependency-groups]
 dev = [
     # Development covers the whole repo, server included
-    "bayesian-control-tower[server]",
+    "bayesian-control-tower[audit,server]",
     "pytest>=9.1.0",
     "pytest-asyncio>=1.4.0",
     "pytest-cov>=7.1.0",
+    "pytest-xdist>=3.6",
     "httpx>=0.28.1",
     "ruff>=0.15.0",
     "mypy>=2.1.0",

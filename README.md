@@ -1,173 +1,113 @@
 # bayesian-control-tower
 
-An [A2A-protocol](https://google.github.io/A2A/) server that exposes a **Bayesian control layer** as a sidecar for multi-agent systems. Any orchestrator can call it mid-decision to get probabilistically ranked next-step recommendations, uncertainty estimates, and guidance on what evidence to collect next.
+Learn how far to trust each agent and check from logged outcomes, including when they share blind spots. Then decide whether to **act**, **check**, **escalate** or **stop**.
 
-- **Problem-agnostic** — advises on any decision point; no domain-specific logic baked in
-- **Sidecar deployment** — sits alongside your existing agents, not a centralised controller
-- **Model-agnostic** — ships with Anthropic (Claude), OpenAI, and Gemini support via LiteLLM
-
-> Reference: [Bayesian approaches to multi-agent decision making (arXiv 2605.00742)](https://arxiv.org/pdf/2605.00742)
-
----
+Three LLM reviewers that all say yes are not three independent votes. If they share a base model, they tend to miss the same things. This library measures that from your own logs and uses it in the decision. No LLM ever produces a probability here: they all come from fitted traces.
 
 ## Quickstart
 
-**Prerequisites:** [uv](https://docs.astral.sh/uv/getting-started/installation/), Python ≥ 3.11, Docker (optional).
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python 3.11 or later.
 
 ```bash
-# 1. Clone and install
-git clone <repo-url> && cd bayesian-control-tower
-cp .env.example .env          # add your API keys
-make install-dev
-
-# 2. Run tests
-make test
-
-# 3. Start the server (auto-reload)
-make dev
-# → http://localhost:8000
-# → http://localhost:8000/.well-known/agent.json  (agent card)
+uv sync
+uv run python examples/quickstart.py
 ```
 
-**Or with Docker:**
+```python
+from bayesian_control_tower import Costs, Tower
+from bayesian_control_tower.io import read_families, read_traces
+
+tower = Tower.fit(read_traces("traces.jsonl"), read_families("families.yaml"))
+tower.decide(
+    {"rev_a": True, "rev_b": True, "rev_c": True},
+    Costs(bad_action=50, human=5, missed=10, checks={"tests": 2.0}),
+)
+```
+
+On the bundled **synthetic** traces, the example prints:
+
+```
+assuming independence  p_ok=0.968 -> ACT
+learned blind spots    p_ok=0.888 -> CHECK tests
+llm: 3 checks, worth 1.7 independent votes (95% interval 1.5 to 1.8)
+all checks: 4 checks, worth 2.6 independent votes (95% interval 2.4 to 2.9)
+```
+
+Both rows see the same three yeses and the same costs. Assuming independence, it acts. Having learned the shared blind spot, it pays for the tests first.
+
+**New here? Start with the tutorial:** [`notebooks/01_tutorial.ipynb`](notebooks/01_tutorial.ipynb), or `make notebook`.
+
+## Inputs
+
+**Traces** are past cases with known outcomes, one JSON object per line. Leave out checks that did not run.
+
+```json
+{"id": "pr-101", "outcome": true, "signals": {"rev_a": true, "tests": false}}
+```
+
+**Families** say which checks could be wrong for the same reason, such as sharing a base model, vendor, prompt or source data. The names on both sides are your own; each check belongs to exactly one family.
+
+```yaml
+llm: [rev_a, rev_b, rev_c]
+tool: [tests]
+```
+
+You say who *might* share blind spots; how much they do is learned. Different families are treated as independent given the outcome, so if in doubt, group.
+
+**Costs** are in any single unit: a bad action, a person's time, a missed opportunity, and the price of each check you could still run.
+
+## Audit a panel
+
 ```bash
-make build-image
-make run-image
+uv run bct audit examples/synthetic/traces.jsonl \
+  --families examples/synthetic/families.yaml \
+  --note "Synthetic data" --out audit
 ```
 
----
+This writes `audit/report.md` with each check's reliability, how many independent votes each panel is worth, error correlations, and warnings about thin or incomplete data. Two charts go with it.
 
-## Project layout
+## How it works
 
-```
-src/bayesian_control_tower/
-│
-├── server.py               # ← Entry point. A2A routes + agent card.
-├── config.py               # ← Env vars / settings (DEFAULT_MODEL, PORT, etc.)
-│
-├── agent/
-│   ├── bayesian_agent.py   # ← PRIMARY EDIT POINT: ADK LlmAgent instruction + model
-│   ├── executor.py         # ← Bridges A2A protocol → ADK runner (task lifecycle)
-│   └── memory.py           # ← Session service stub (swap for persistent backend here)
-│
-├── models/
-│   └── schemas.py          # ← Pydantic contracts: BayesianAdviceRequest/Response
-│
-└── services/
-    └── model_registry.py   # ← LiteLLM model aliases (add/swap models here)
+- **Reliability.** For each check, how often it passes good cases and bad cases, as Beta(1,1) posterior means.
+- **Shared blind spots.** Checks in a family share one hidden factor. Its strength, `rho`, is learned from traces, and predictions average over the uncertainty in it.
+- **Decision.** The option with the lowest expected loss, looking one check ahead.
 
-notebooks/                  # Experimentation — run schema queries, manual Bayes updates
-tests/                      # pytest suite (88% coverage); mirrors src/ structure
-```
+[`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) has the full maths.
 
----
+## Limits
 
-## Where to build
+- **It needs labelled outcomes.** A few hundred is a sensible start. Read the intervals: wide ones mean you have too few.
+- **Selection bias.** If checks only ran when something looked wrong, or outcomes are only known for actions taken, the fit is biased. Fit on traces where every check ran.
+- **Drift.** Reliability changes when a model or prompt changes. Refit.
+- **A cheap, strong check beats modelling.** If you have one, just run it every time. The value here is where strong checks are slow, costly or human.
+- **It avoids overconfidence; it does not add information.** When reviewers share most of their blind spots, the best policy can be close to always running the check.
+- **One shared factor per family is a simplification.**
 
-| What you're adding | Where to edit |
+## Install options
+
+| Install | Adds |
 |---|---|
-| Agent reasoning / system prompt | `agent/bayesian_agent.py` — `SYSTEM_INSTRUCTION` |
-| Bayesian inference engine (PyMC, pgmpy) | `agent/bayesian_agent.py` + new `services/inference.py` |
-| Agent tools (telemetry, state queries) | `agent/bayesian_agent.py` — `tools=[]` |
-| Persistent memory / cross-session recall | `agent/memory.py` — swap `InMemorySessionService` |
-| New LLM provider or model alias | `services/model_registry.py` — `_CATALOGUE` |
-| Additional A2A skills | `server.py` — `_AGENT_CARD.skills` |
-| New request/response fields | `models/schemas.py` |
+| `bayesian-control-tower` | The core: `numpy`, `scipy` and `pydantic` only |
+| `[audit]` | `bct audit`: charts and YAML |
+| `[server]` | The A2A server |
 
----
+## Server
 
-## Configuration
-
-All config is via environment variables (see `.env.example`):
-
-| Variable | Default | Description |
-|---|---|---|
-| `DEFAULT_MODEL` | `litellm/anthropic/claude-sonnet-4-6` | LiteLLM model string |
-| `ANTHROPIC_API_KEY` | — | Required for Claude models |
-| `OPENAI_API_KEY` | — | Required for OpenAI models |
-| `GOOGLE_API_KEY` | — | Required for Gemini models |
-| `PORT` | `8000` | Server port |
-
-**Model string format** — ADK has native support for Anthropic and Gemini; OpenAI routes via LiteLLM:
-```
-claude-sonnet-4-6   ← Anthropic: no prefix, native ADK Claude integration
-openai/gpt-4o       ← OpenAI: provider/ prefix, routes via LiteLLM bridge
-gemini-2.0-flash    ← Gemini: no prefix, native ADK integration
-```
-Do **not** use a `litellm/` prefix — it is not a recognised pattern in ADK's model registry.
-
----
+`make run` starts an A2A server on port 8000. It does not use this core yet: it still passes text to an LLM. Set `DEFAULT_MODEL` (default `openai/gpt-4o`) and the matching API key; see `.env.example`.
 
 ## Development
 
 ```bash
-make test          # run pytest with coverage
-make lint          # ruff check
-make format        # ruff format
-make typecheck     # mypy
-make check         # all of the above
+make check       # lint, types and tests
+make -j3 check   # the same, in parallel
 ```
 
-Tests live in `tests/` and mirror `src/`. The executor's live ADK calls are not exercised in unit tests — mock the runner at that boundary when you add integration tests.
+Branch from `main` and open a PR. CI must pass before merge.
 
----
+## Prior art
 
-## A2A protocol
-
-The server speaks the [A2A protocol](https://google.github.io/A2A/). Key endpoints:
-
-| Endpoint | Method | Description |
-|---|---|---|
-| `/.well-known/agent.json` | GET | Agent card (capabilities, skills) |
-| `/message:send` | POST | Send a task, get a synchronous response |
-| `/message:stream` | POST | Send a task, stream events (SSE) |
-| `/tasks/{id}` | GET | Fetch task status |
-
-The SDK uses protocol version **1.0** — the `A2A-Version` header and `messageId` are required, and the role enum is fully qualified:
-
-```bash
-# Check what the agent can do
-curl http://localhost:8000/.well-known/agent.json
-
-# Send a task (A2A-Version header required; messageId must be unique per request)
-curl -X POST http://localhost:8000/message:send \
-  -H "Content-Type: application/json" \
-  -H "A2A-Version: 1.0" \
-  -d '{
-    "message": {
-      "messageId": "msg-001",
-      "role": "ROLE_USER",
-      "parts": [{ "text": "Agent planner-1 has 72% confidence. Decision: scale_out vs queue_batch. Prior: high_load_imminent=0.55. Evidence: queue_depth_rising." }]
-    }
-  }'
-```
-
-See `notebooks/01_bayesian_exploration.ipynb` for schema construction examples.
-
----
-
-## Backlog
-
-#### Spikes
-- **Numeric Bayesian inference engine** — evaluate PyMC or pgmpy for real posterior computation; replace the LLM's prose reasoning with quantified probability updates (`services/inference.py`)
-- **Model benchmarking** — compare Claude vs GPT-4o vs Gemini on calibration quality for Bayesian advisory tasks; does the model matter or does prompt engineering dominate?
-- **ADK MemoryService** — spike persistent cross-session memory using ADK's `MemoryService` API so prior beliefs accumulate across calls (`agent/memory.py`)
-- **Streaming executor** — prototype the task-based executor flow (`Task` → status updates → artifact) as the upgrade path from the current immediate-response pattern (`agent/executor.py`)
-
-#### Features
-- **Agent observation tools** — give the agent tools to query live agent state: telemetry endpoints, queue depths, error rates; wire them into `bayesian_agent.py` `tools=[]`
-- **Structured context injection** — accept `BayesianAdviceRequest` as a typed object in the executor rather than raw text; parse and format it as a rich prompt with priors, evidence, and agent states laid out explicitly (`agent/executor.py`)
-- **Longitudinal prior tracking** — store posterior outputs as the next call's priors; build the belief-update chain across a multi-step agent workflow
-- **Uncertainty-aware routing** — if posterior confidence is below a threshold, return `TASK_STATE_INPUT_REQUIRED` and ask for more evidence rather than forcing a recommendation
-- **Multi-skill expansion** — add specialised A2A skills (e.g. `explain_reasoning`, `update_priors`, `suggest_evidence`) to the agent card alongside `bayesian_advice` (`server.py`)
-
-#### Chores
-- **Branch protection** — enable in GitHub: Settings → Branches → require PR + passing CI before merge to `main`
-- **Integration tests** — add a test that runs the full executor with a mocked LLM response; current unit tests don't exercise the ADK runner path (`tests/test_executor_integration.py`)
-- **Observability** — add OpenTelemetry spans around the ADK runner call and A2A request lifecycle; structured logs are in place but traces are missing
-
----
-
-## Contributing
-
-Branch from `main`, open a PR — CI must pass before merge. See `.github/workflows/ci.yml`.
+- *Agentic AI orchestration should be Bayes-consistent*, [arXiv:2605.00742](https://arxiv.org/abs/2605.00742)
+- *Bayesian Control for Coding Agents*, [arXiv:2606.24453](https://arxiv.org/abs/2606.24453)
+- *Nine Judges, Two Effective Votes*, [arXiv:2605.29800](https://arxiv.org/abs/2605.29800)
+- *Agreement Overstates Evidence*, [arXiv:2609.22512](https://arxiv.org/abs/2609.22512)
+- *Correlated Errors in Large Language Models*, [arXiv:2506.07962](https://arxiv.org/abs/2506.07962)
