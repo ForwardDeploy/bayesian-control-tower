@@ -1,5 +1,6 @@
-from bayesian_control_tower.agent.bayesian_agent import create_bayesian_agent
-from bayesian_control_tower.agent.executor import BayesianAgentExecutor
-from bayesian_control_tower.agent.memory import AgentMemoryService
+"""The A2A side: a typed decide skill, and an optional LLM that explains its answers."""
 
-__all__ = ["create_bayesian_agent", "BayesianAgentExecutor", "AgentMemoryService"]
+from bayesian_control_tower.agent.executor import DecideExecutor, DecideRequest
+from bayesian_control_tower.agent.explainer import Explain, create_explainer
+
+__all__ = ["DecideExecutor", "DecideRequest", "Explain", "create_explainer"]
