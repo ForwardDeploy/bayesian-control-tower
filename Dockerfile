@@ -1,31 +1,31 @@
 FROM python:3.12-slim AS builder
 
-WORKDIR /build
+# Build where the app will run: a virtualenv's scripts hold absolute paths.
+WORKDIR /app
+ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
+RUN pip install --no-cache-dir uv
 
-RUN pip install uv
-
-COPY pyproject.toml .
+# Dependencies first, so that editing the source does not reinstall them.
+COPY pyproject.toml README.md ./
+RUN uv sync --no-dev --extra server --no-install-project
 COPY src/ src/
+RUN uv sync --no-dev --extra server --no-editable
 
-RUN uv sync --no-dev --no-editable --extra server
 
-
-FROM python:3.12-slim AS runtime
+FROM python:3.12-slim
 
 WORKDIR /app
+RUN useradd --create-home --uid 1001 appuser
+COPY --from=builder /app/.venv /app/.venv
 
-RUN useradd -m -u 1001 appuser
-
-COPY --from=builder /build/.venv /app/.venv
-
-COPY src/ src/
-
+# Mount a folder with your traces.jsonl and families.yaml at /data.
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    TRACES_PATH=/data/traces.jsonl \
+    FAMILIES_PATH=/data/families.yaml
 
 USER appuser
-
 EXPOSE 8000
-
-CMD ["uvicorn", "bayesian_control_tower.server:app", "--host", "0.0.0.0", "--port", "8000"]
+HEALTHCHECK --interval=10s --timeout=3s --start-period=30s CMD ["python", "-c", \
+    "import os, urllib.request as r; r.urlopen(f\"http://127.0.0.1:{os.getenv('PORT', '8000')}/.well-known/agent-card.json\")"]
+CMD ["serve"]
