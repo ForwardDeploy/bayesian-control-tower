@@ -1,11 +1,13 @@
 """End to end over real HTTP, using the official A2A client. All data here is synthetic.
 
 By default this starts `serve` as its own process. Set BCT_E2E_URL to test a server that is
-already running on the bundled traces, such as a container (`make e2e-docker`).
+already running on the bundled traces, such as a container (`make e2e-docker`), and
+BCT_E2E_TOKEN to a token it accepts.
 """
 
 import asyncio
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -16,7 +18,8 @@ from typing import Any
 
 import httpx
 import pytest
-from a2a.client import ClientConfig, create_client
+from a2a.client import AuthInterceptor, ClientCallContext, ClientConfig, create_client
+from a2a.client.auth.credentials import CredentialService
 from a2a.client.errors import A2AClientError
 from a2a.helpers.proto_helpers import get_data_parts, new_data_message
 from a2a.types.a2a_pb2 import Role, SendMessageRequest
@@ -28,6 +31,7 @@ from bayesian_control_tower.io import read_families, read_traces
 DATA = Path(__file__).parent.parent / "examples" / "synthetic"
 COSTS = Costs(bad_action=50, human=5, missed=10, checks={"tests": 2})
 BINDINGS = ["JSONRPC", "HTTP+JSON"]
+TOKEN = os.environ.get("BCT_E2E_TOKEN") or secrets.token_hex(32)
 
 
 @pytest.fixture(scope="module")
@@ -46,6 +50,7 @@ def url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
         "PORT": str(port),
         "PUBLIC_URL": address,
         "EXPLAINER_MODEL": "",
+        "AUTH_TOKENS": TOKEN,
     }
     log = tmp_path_factory.mktemp("server") / "server.log"
     with log.open("w") as output:
@@ -71,8 +76,22 @@ def url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
         server.wait(timeout=10)
 
 
-async def ask(url: str, binding: str, payload: dict[str, Any]) -> Decision:
-    client = await create_client(url, ClientConfig(supported_protocol_bindings=[binding]))
+class OneToken(CredentialService):
+    def __init__(self, token: str) -> None:
+        self._token = token
+
+    async def get_credentials(
+        self, security_scheme_name: str, context: ClientCallContext | None
+    ) -> str | None:
+        return self._token if security_scheme_name == "bearer" else None
+
+
+async def ask(url: str, binding: str, payload: dict[str, Any], token: str = TOKEN) -> Decision:
+    client = await create_client(
+        url,
+        ClientConfig(supported_protocol_bindings=[binding]),
+        interceptors=[AuthInterceptor(OneToken(token))],
+    )
     async with client:
         request = SendMessageRequest(message=new_data_message(payload, role=Role.ROLE_USER))
         (reply,) = [event async for event in client.send_message(request)]
@@ -103,6 +122,13 @@ async def test_bad_input_reaches_the_client_as_an_error(url: str, binding: str) 
     payload = {"signals": {"stray": True}, "costs": COSTS.model_dump()}
     with pytest.raises((A2AError, A2AClientError), match="stray"):
         await ask(url, binding, payload)
+
+
+@pytest.mark.parametrize("binding", BINDINGS)
+async def test_a_wrong_token_is_refused(url: str, binding: str) -> None:
+    payload = {"signals": {}, "costs": COSTS.model_dump()}
+    with pytest.raises(A2AClientError, match="401"):
+        await ask(url, binding, payload, token="x" * 64)
 
 
 async def test_parallel_requests_do_not_mix_answers(url: str) -> None:

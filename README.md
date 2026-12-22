@@ -110,7 +110,7 @@ curl -s http://localhost:8000/message:send \
 
 The reply holds one data part: the action, the check to run if any, `p_ok`, and the expected loss of every option. Bad input gets a 400 that says what is wrong. The agent card is at `/.well-known/agent-card.json`, and JSON-RPC is served at `/`.
 
-To use your own traces, copy `.env.example` to `.env`, set `TRACES_PATH` and `FAMILIES_PATH`, then `make run`. The server has no authentication, so keep it on a private network.
+To use your own traces, copy `.env.example` to `.env`, set `TRACES_PATH` and `FAMILIES_PATH`, then `make run`. By default there is no authentication; see below.
 
 **With Docker:**
 
@@ -118,6 +118,17 @@ To use your own traces, copy `.env.example` to `.env`, set `TRACES_PATH` and `FA
 make build-image
 make run-image DATA=path/to/folder   # holds traces.jsonl and families.yaml; default is synthetic
 ```
+
+**Authentication.** Set `AUTH_TOKENS` and every request except the agent card needs `Authorization: Bearer <token>`. The card tells A2A clients so.
+
+```bash
+AUTH_TOKENS=$(openssl rand -hex 32)   # separate several with commas
+```
+
+- Give each client its own token. To revoke or rotate one, change the list and restart.
+- Tokens are only safe over HTTPS. The server speaks plain HTTP, so put a gateway or reverse proxy that handles TLS in front of it.
+- For several teams or outside callers, let that gateway check OAuth 2.0 tokens instead.
+- If `AUTH_TOKENS` is unset, the server logs a warning at start-up. Keep it on a private network.
 
 **Optional explanations.** Set `EXPLAINER_MODEL` to any model name that ADK or [LiteLLM](https://docs.litellm.ai/docs/providers) accepts, along with that provider's API key, and send `"explain": true`. The LLM puts the decision into words after it is made. It cannot change it, and if it fails you still get the decision.
 
