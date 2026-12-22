@@ -1,6 +1,7 @@
 # Send only what the Dockerfile copies. This also keeps .env out of the build.
 *
 !pyproject.toml
+!uv.lock
 !README.md
 !src
 **/__pycache__

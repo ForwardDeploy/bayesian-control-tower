@@ -6,10 +6,10 @@ ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
 RUN pip install --no-cache-dir uv
 
 # Dependencies first, so that editing the source does not reinstall them.
-COPY pyproject.toml README.md ./
-RUN uv sync --no-dev --extra server --no-install-project
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --locked --no-dev --extra server --no-install-project
 COPY src/ src/
-RUN uv sync --no-dev --extra server --no-editable
+RUN uv sync --locked --no-dev --extra server --no-editable
 
 
 FROM python:3.12-slim
