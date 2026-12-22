@@ -89,7 +89,11 @@ async def test_an_agent_works_a_case_from_first_review_to_action(url: str, bindi
     for check in ("rev_a", "rev_b", "rev_c", "tests"):
         signals[check] = True
         decision = await ask(url, binding, {"signals": signals, "costs": COSTS.model_dump()})
-        assert decision == tower.decide(signals, COSTS)
+        expected = tower.decide(signals, COSTS)
+        assert (decision.action, decision.check) == (expected.action, expected.check)
+        # The server may run on another platform, where the last digits of a float can differ.
+        assert decision.p_ok == pytest.approx(expected.p_ok, abs=1e-9)
+        assert decision.losses == pytest.approx(expected.losses, abs=1e-9)
         actions.append((decision.action, decision.check))
     assert actions[-2:] == [("CHECK", "tests"), ("ACT", None)]
 
