@@ -1,0 +1,4 @@
+# Family name -> the checks in it. Both sides are your own names.
+# Group checks that could be wrong for the same reason, such as sharing a base model.
+llm: [rev_a, rev_b, rev_c]
+tool: [tests]
