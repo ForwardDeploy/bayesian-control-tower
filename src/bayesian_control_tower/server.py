@@ -4,22 +4,38 @@ Run with `uv run serve`; settings are in config.py.
 """
 
 import sys
+from collections.abc import Collection
 
+import structlog
 import uvicorn
 from a2a.server.request_handlers.default_request_handler_v2 import DefaultRequestHandlerV2
 from a2a.server.routes.agent_card_routes import create_agent_card_routes
 from a2a.server.routes.jsonrpc_routes import create_jsonrpc_routes
 from a2a.server.routes.rest_routes import create_rest_routes
 from a2a.server.tasks.inmemory_task_store import InMemoryTaskStore
-from a2a.types.a2a_pb2 import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
+from a2a.types.a2a_pb2 import (
+    AgentCapabilities,
+    AgentCard,
+    AgentInterface,
+    AgentSkill,
+    HTTPAuthSecurityScheme,
+    SecurityRequirement,
+    SecurityScheme,
+    StringList,
+)
+from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
 from dotenv import load_dotenv
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 
 from bayesian_control_tower import __version__
 from bayesian_control_tower.agent import DecideExecutor, Explain, create_explainer
+from bayesian_control_tower.auth import BearerAuth
 from bayesian_control_tower.config import Settings
 from bayesian_control_tower.core import Tower
 from bayesian_control_tower.io import read_families, read_traces
+
+logger = structlog.get_logger(__name__)
 
 EXAMPLE = (
     '{"signals": {"rev_a": true, "rev_b": true}, '
@@ -27,9 +43,9 @@ EXAMPLE = (
 )
 
 
-def agent_card(tower: Tower, public_url: str) -> AgentCard:
+def agent_card(tower: Tower, public_url: str, *, needs_token: bool = False) -> AgentCard:
     checks = ", ".join(tower.model.checks)
-    return AgentCard(
+    card = AgentCard(
         name="bayesian-control-tower",
         description="Decides whether to act, check, escalate or stop, from fitted evidence.",
         version=__version__,
@@ -55,12 +71,22 @@ def agent_card(tower: Tower, public_url: str) -> AgentCard:
             )
         ],
     )
+    if needs_token:
+        bearer = HTTPAuthSecurityScheme(scheme="bearer")
+        card.security_schemes["bearer"].CopyFrom(SecurityScheme(http_auth_security_scheme=bearer))
+        card.security_requirements.append(SecurityRequirement(schemes={"bearer": StringList()}))
+    return card
 
 
 def build_app(
-    tower: Tower, *, public_url: str = "http://localhost:8000", explain: Explain | None = None
+    tower: Tower,
+    *,
+    public_url: str = "http://localhost:8000",
+    explain: Explain | None = None,
+    tokens: Collection[str] = (),
 ) -> Starlette:
-    card = agent_card(tower, public_url)
+    """The A2A app. With `tokens`, everything but the agent card needs one of them."""
+    card = agent_card(tower, public_url, needs_token=bool(tokens))
     handler = DefaultRequestHandlerV2(
         agent_executor=DecideExecutor(tower, explain),
         task_store=InMemoryTaskStore(),
@@ -71,7 +97,10 @@ def build_app(
             *create_agent_card_routes(card),
             *create_jsonrpc_routes(handler, rpc_url="/"),
             *create_rest_routes(handler),
-        ]
+        ],
+        middleware=[Middleware(BearerAuth, tokens=tokens, public_path=AGENT_CARD_WELL_KNOWN_PATH)]
+        if tokens
+        else [],
     )
 
 
@@ -81,7 +110,9 @@ def create_app(settings: Settings | None = None) -> Starlette:
     settings = settings or Settings()  # type: ignore[call-arg]
     tower = Tower.fit(read_traces(settings.traces_path), read_families(settings.families_path))
     explain = create_explainer(settings.explainer_model) if settings.explainer_model else None
-    return build_app(tower, public_url=settings.public_url, explain=explain)
+    if not settings.tokens:
+        logger.warning("no_authentication", hint="set AUTH_TOKENS, or keep this network private")
+    return build_app(tower, public_url=settings.public_url, explain=explain, tokens=settings.tokens)
 
 
 def main() -> None:
