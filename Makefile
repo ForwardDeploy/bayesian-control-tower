@@ -5,8 +5,8 @@
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
-install: ## Install production dependencies
-	uv sync --no-dev
+install: ## Install production dependencies, server included
+	uv sync --no-dev --extra server
 
 install-dev: ## Install all dependencies including dev
 	uv sync

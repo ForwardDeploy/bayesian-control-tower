@@ -7,7 +7,7 @@ RUN pip install uv
 COPY pyproject.toml .
 COPY src/ src/
 
-RUN uv sync --no-dev --no-editable
+RUN uv sync --no-dev --no-editable --extra server
 
 
 FROM python:3.12-slim AS runtime
