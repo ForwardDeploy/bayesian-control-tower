@@ -13,7 +13,7 @@ import numpy as np
 import numpy.typing as npt
 from scipy.special import ndtr, ndtri
 
-from bayesian_control_tower.core.schemas import Trace
+from bayesian_control_tower.core.schemas import Families, Trace
 
 FloatArray = npt.NDArray[np.float64]
 
@@ -68,18 +68,17 @@ class EvidenceModel:
         return np.array([1 - self.prior_good, self.prior_good]) * self.likelihood(seen)
 
 
-def fit(traces: Iterable[Trace], families: Mapping[str, Sequence[str]]) -> EvidenceModel:
+def fit(traces: Iterable[Trace], families: Families | Mapping[str, Sequence[str]]) -> EvidenceModel:
     """Learn the prior, each check's reliability and each family's rho from labelled traces.
 
-    Every check named in a trace must belong to exactly one family. To assume that checks are
-    independent, give each its own family.
+    `families` says which checks may share blind spots; see `Families`. Every check named in a
+    trace must belong to one. To assume that checks are independent, give each its own family.
     """
     traces = list(traces)
     if not traces:
         raise ValueError("fit needs at least one trace")
-    checks = [check for members in families.values() for check in members]
-    if len(checks) != len(set(checks)):
-        raise ValueError("a check is listed more than once, or in more than one family")
+    groups = Families.model_validate(families)
+    checks = groups.checks
     if unknown := {check for trace in traces for check in trace.signals} - set(checks):
         raise ValueError(f"checks without a family: {sorted(unknown)}")
 
@@ -93,13 +92,13 @@ def fit(traces: Iterable[Trace], families: Mapping[str, Sequence[str]]) -> Evide
         for outcome in (False, True)
     }
     return EvidenceModel(
-        families=families,
+        families=groups.root,
         prior_good=_beta_mean(trace.outcome for trace in traces),
         pass_if_bad=pass_rates[False],
         pass_if_good=pass_rates[True],
         rho_weights={
             family: _rho_posterior(traces, members, pass_rates)
-            for family, members in families.items()
+            for family, members in groups.root.items()
         },
     )
 
@@ -117,7 +116,10 @@ def effective_votes(errors: npt.NDArray[np.bool_]) -> float:
         raise ValueError("effective votes is undefined: a check was always right or always wrong")
     correlation = np.corrcoef(errors.astype(float), rowvar=False)
     mean_pairwise = (correlation.sum() - n_checks) / (n_checks * (n_checks - 1))
-    return float(n_checks / (1 + (n_checks - 1) * mean_pairwise))
+    denominator = 1 + (n_checks - 1) * mean_pairwise
+    if denominator < 1e-9:
+        raise ValueError("effective votes is undefined: errors cancel out exactly")
+    return float(n_checks / denominator)
 
 
 def _beta_mean(results: Iterable[bool]) -> float:
