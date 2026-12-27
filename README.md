@@ -93,13 +93,41 @@ This writes `audit/report.md` with each check's reliability, how many independen
 
 ## Server
 
-`make run` starts an A2A server on port 8000. It does not use this core yet: it still passes text to an LLM. Set `DEFAULT_MODEL` (default `openai/gpt-4o`) and the matching API key; see `.env.example`.
+An [A2A](https://a2a-protocol.org) server with one skill, `decide`. It fits on your traces at start-up, and needs no API key.
+
+```bash
+make demo        # on the bundled synthetic traces, at http://localhost:8000
+```
+
+```bash
+curl -s http://localhost:8000/message:send \
+  -H "Content-Type: application/json" -H "A2A-Version: 1.0" \
+  -d '{"message": {"messageId": "1", "role": "ROLE_USER", "parts": [{"data": {
+        "signals": {"rev_a": true, "rev_b": true, "rev_c": true},
+        "costs": {"bad_action": 50, "human": 5, "missed": 10, "checks": {"tests": 2}}
+      }}]}}'
+```
+
+The reply holds one data part: the action, the check to run if any, `p_ok`, and the expected loss of every option. Bad input gets a 400 that says what is wrong. The agent card is at `/.well-known/agent-card.json`, and JSON-RPC is served at `/`.
+
+To use your own traces, copy `.env.example` to `.env`, set `TRACES_PATH` and `FAMILIES_PATH`, then `make run`. The server has no authentication, so keep it on a private network.
+
+**With Docker:**
+
+```bash
+make build-image
+make run-image DATA=path/to/folder   # holds traces.jsonl and families.yaml; default is synthetic
+```
+
+**Optional explanations.** Set `EXPLAINER_MODEL` to any model name that ADK or [LiteLLM](https://docs.litellm.ai/docs/providers) accepts, along with that provider's API key, and send `"explain": true`. The LLM puts the decision into words after it is made. It cannot change it, and if it fails you still get the decision.
 
 ## Development
 
 ```bash
 make check       # lint, types and tests
 make -j3 check   # the same, in parallel
+make e2e         # official A2A client against a local server process
+make e2e-docker  # the same tests against the built image
 ```
 
 Branch from `main` and open a PR. CI must pass before merge.
